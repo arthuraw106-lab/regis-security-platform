@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: 'REGIS Dashboards'
+    orgId: 1
+    folder: 'REGIS'
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 10
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

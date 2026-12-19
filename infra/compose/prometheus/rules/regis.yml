@@ -1,0 +1,249 @@
+groups:
+  - name: regis.rules
+    interval: 30s
+    rules:
+      # ============================================================
+      # API Availability
+      # ============================================================
+      - alert: APIDown
+        expr: up{job="api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "REGIS API is down"
+          description: "API container has been down for > 1 minute"
+
+      - alert: APIDownMultiple
+        expr: up{job="api"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Multiple API instances down"
+          description: "More than one API instance down for > 5 minutes"
+
+      # ============================================================
+      # API Latency
+      # ============================================================
+      - alert: APIHighLatency
+        expr: histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job=~"api|ws"}[5m])) by (le)) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API p95 latency > 500ms"
+          description: "API p95 latency is {{ $value | humanizeDuration }} (threshold: 500ms)"
+
+      - alert: APICriticalLatency
+        expr: histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job=~"api|ws"}[5m])) by (le)) > 2.0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API p95 latency > 2s"
+          description: "API p95 latency is {{ $value | humanizeDuration }} (threshold: 2s)"
+
+      # ============================================================
+      # Error Rates
+      # ============================================================
+      - alert: APIHighErrorRate
+        expr: sum(rate(http_requests_total{job=~"api|ws",status=~"5.."}[5m])) / sum(rate(http_requests_total{job=~"api|ws"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API 5xx error rate > 5%"
+          description: "API 5xx error rate is {{ $value | humanizePercentage }}"
+
+      - alert: APICriticalErrorRate
+        expr: sum(rate(http_requests_total{job=~"api|ws",status=~"5.."}[5m])) / sum(rate(http_requests_total{job=~"api|ws"}[5m])) > 0.20
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API 5xx error rate > 20%"
+          description: "API 5xx error rate is {{ $value | humanizePercentage }}"
+
+      # ============================================================
+      # Worker/Task Metrics
+      # ============================================================
+      - alert: ClaimLatencyHigh
+        expr: histogram_quantile(0.95, sum(rate(regis_claim_duration_seconds_bucket[5m])) by (le)) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Task claim p95 latency > 5s"
+          description: "Task claim p95 latency is {{ $value | humanizeDuration }} (threshold: 5s)"
+
+      - alert: StuckAttempts
+        expr: regis_attempts_stuck_total > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Stuck attempts detected"
+          description: "{{ $value }} attempts stuck in non-terminal state"
+
+      - alert: WorkerDown
+        expr: up{job="worker"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Worker is down"
+          description: "Worker container has been down for > 1 minute"
+
+      # ============================================================
+      # Database Metrics
+      # ============================================================
+      - alert: PostgresDown
+        expr: up{job="postgres"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL is down"
+          description: "PostgreSQL container has been down for > 1 minute"
+
+      - alert: PostgresConnectionsHigh
+        expr: (pg_stat_database_numbackends / pg_settings_max_connections) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL connections > 80%"
+          description: "PostgreSQL connection usage is {{ $value | humanizePercentage }}"
+
+      - alert: PostgresReplicationLag
+        expr: pg_replication_slots_lag_bytes > 1073741824
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL replication lag > 1GB"
+          description: "Replication lag is {{ $value | humanize }} bytes"
+
+      # ============================================================
+      # Redis Metrics
+      # ============================================================
+      - alert: RedisDown
+        expr: up{job="redis"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down"
+          description: "Redis container has been down for > 1 minute"
+
+      - alert: RedisMemoryHigh
+        expr: (redis_memory_used_bytes / redis_memory_max_bytes) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis memory usage > 85%"
+          description: "Redis memory usage is {{ $value | humanizePercentage }}"
+
+      # ============================================================
+      # System Metrics
+      # ============================================================
+      - alert: HostCPUHigh
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host CPU usage > 80%"
+          description: "Host CPU usage is {{ $value | humanizePercentage }}"
+
+      - alert: HostMemoryHigh
+        expr: (node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes) / node_memory_MemTotal_bytes > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host memory usage > 85%"
+          description: "Host memory usage is {{ $value | humanizePercentage }}"
+
+      - alert: HostDiskHigh
+        expr: (node_filesystem_size_bytes - node_filesystem_free_bytes) / node_filesystem_size_bytes > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host disk usage > 85%"
+          description: "Host disk usage is {{ $value | humanizePercentage }} on {{ $labels.device }}"
+
+      - alert: ContainerMemoryHigh
+        expr: (container_memory_usage_bytes / container_spec_memory_limit_bytes) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container memory usage > 85%"
+          description: "Container {{ $labels.name }} memory usage is {{ $value | humanizePercentage }}"
+
+      # ============================================================
+      # Gateway/LLM Metrics
+      # ============================================================
+      - alert: GatewayDown
+        expr: up{job="gateway"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "LLM Gateway is down"
+          description: "Gateway container has been down for > 1 minute"
+
+      - alert: GatewayHighRefusalRate
+        expr: sum(rate(regis_gateway_refusal_total[5m])) / sum(rate(regis_gateway_requests_total[5m])) > 0.10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway refusal rate > 10%"
+          description: "Gateway refusal rate is {{ $value | humanizePercentage }}"
+
+      - alert: GatewayHighFallbackRate
+        expr: sum(rate(regis_gateway_fallback_total[5m])) / sum(rate(regis_gateway_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway fallback rate > 5%"
+          description: "Gateway fallback rate is {{ $value | humanizePercentage }}"
+
+      # ============================================================
+      # Budget/Usage Metrics
+      # ============================================================
+      - alert: ProjectBudgetExhausted
+        expr: regis_project_budget_usage_ratio > 0.95
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Project budget > 95% exhausted"
+          description: "Project {{ $labels.project_id }} budget usage is {{ $value | humanizePercentage }}"
+
+      # ============================================================
+      # Backup Metrics
+      # ============================================================
+      - alert: BackupFailed
+        expr: regis_backup_last_success_timestamp < (time() - 86400)
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup has not succeeded in 24h"
+          description: "Last successful backup was {{ $value | humanizeTimestamp }}"
+
+      - alert: BackupSizeAnomaly
+        expr: regis_backup_size_bytes > 2 * regis_backup_size_bytes offset 1d
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backup size anomaly detected"
+          description: "Backup size increased by > 2x compared to yesterday"

@@ -1,0 +1,16 @@
+{
+  "capec_catalog": [
+    {
+      "id": "CAPEC-1",
+      "name": "Accessing Functionality Not Properly Constrained by ACLs",
+      "description": "An attacker is able to access functionality that is not properly constrained by access control lists (ACLs).",
+      "related_weaknesses": ["CWE-284", "CWE-285"]
+    },
+    {
+      "id": "CAPEC-2",
+      "name": "Brute Force",
+      "description": "An attacker tries every possible value for a password until succeeding.",
+      "related_weaknesses": ["CWE-307"]
+    }
+  ]
+}

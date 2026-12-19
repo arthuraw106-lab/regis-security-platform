@@ -1,0 +1,4 @@
+CWE-ID,Name,Description
+CWE-79,Improper Neutralization of Input During Web Page Generation,'The software does not neutralize or incorrectly neutralizes user-controllable input before it is placed in output that is used as a web page that is served to other users.'
+CWE-89,Improper Neutralization of Special Elements used in an SQL Command,'The software constructs all or part of an SQL command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended SQL command when it is sent to a downstream component.'
+CWE-125,Out-of-bounds Read,'The software reads data past the end, or before the beginning, of the intended buffer.'

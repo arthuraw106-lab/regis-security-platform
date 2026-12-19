@@ -1,0 +1,132 @@
+# REGIS development stack (doc 03, doc 28)
+# Single-tenant, ≤10 users, on-premise
+# Uses dedicated containers (not system services)
+# All ports mapped to 8000-8008 range
+
+services:
+  # 8000: Backend API (includes Scheduler, Reaper, WebSocket Manager, Outbox Relay via lifespan)
+  api:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile.dev
+    container_name: regis-api
+    environment:
+      - REGIS_DB_PASSWORD=regis_dev
+      - REGIS_DB_HOST=postgres
+      - REGIS_DB_PORT=5432
+      - REGIS_REDIS_HOST=redis
+      - REGIS_REDIS_PORT=6379
+      - REGIS_REDIS_URL=redis://redis:6379/0
+      - REGIS_API_HOST=0.0.0.0
+      - REGIS_API_PORT=8000
+      - HERMES_CUSTOM_16_192_57_145_20128_6D3F0C8D_API_KEY=${HERMES_CUSTOM_16_192_57_145_20128_6D3F0C8D_API_KEY:-}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../../backend:/app
+      - /app/.venv
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 1G
+
+  # 8001: Frontend (Next.js)
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile.dev
+    container_name: regis-frontend
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+      - NODE_ENV=development
+    ports:
+      - "8001:8001"
+    volumes:
+      - ../../frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - api
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8001/"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 512M
+
+  # 8002: PostgreSQL (external port 8002, internal 5432)
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: regis-postgres
+    environment:
+      POSTGRES_USER: regis
+      POSTGRES_PASSWORD: ${REGIS_DB_PASSWORD:-regis_dev}
+      POSTGRES_DB: regis
+    ports:
+      - "8002:5432"
+    volumes:
+      - regis_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U regis -d regis"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 512M
+
+  # 8003: Redis (external port 8003, internal 6379)
+  redis:
+    image: redis:7-alpine
+    container_name: regis-redis
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "8003:6379"
+    volumes:
+      - regis_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  # 8004: Reserved for standalone WebSocket Gateway (ws_gateway.py exists but runs in API lifespan)
+  # 8005: Reserved for standalone Worker (not yet implemented as separate process)
+  # 8006: Reserved for standalone Scheduler (runs in API lifespan)
+  # 8007: Reserved for LLM Gateway (not yet implemented as separate service)
+  # 8008: Reserved for MCP Server (not yet implemented as separate service)
+
+volumes:
+  regis_pgdata:
+  regis_redisdata:
+
+networks:
+  default:
+    name: regis-network

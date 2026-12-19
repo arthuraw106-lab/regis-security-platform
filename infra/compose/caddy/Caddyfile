@@ -1,0 +1,155 @@
+# REGIS Caddy Configuration (doc 23)
+# Auto-HTTPS, security headers, rate limiting
+
+{
+	admin off
+	http_port 80
+	https_port 443
+}
+
+# Global options
+{
+	# Security headers for all responses
+	header {
+		# HSTS
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		# Prevent MIME sniffing
+		X-Content-Type-Options "nosniff"
+		# Frame options
+		X-Frame-Options "DENY"
+		# XSS protection
+		X-XSS-Protection "1; mode=block"
+		# Referrer policy
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# Permissions policy
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+	}
+}
+
+# Rate limiting - global
+(rate_limit) {
+	rate_limit {
+		zone api 10r/s
+		key {remote_host}
+		respond 429 "Too Many Requests" "Retry-After" "1"
+	}
+}
+
+# API service
+https://api.{$REGIS_DOMAIN} {
+	import rate_limit
+
+	# API routes
+	handle_path /api/v1/* {
+		reverse_proxy api:8000 {
+			# Upstream timeouts
+			transport http {
+				read_timeout 30s
+				write_timeout 30s
+			}
+		}
+	}
+
+	# Health checks (no rate limit)
+	handle_path /health /ready /metrics {
+		reverse_proxy api:8000
+	}
+
+	# Security headers specific to API
+	header {
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		Cache-Control "no-store, no-cache, must-revalidate, private"
+	}
+}
+
+# WebSocket service
+https://ws.{$REGIS_DOMAIN} {
+	import rate_limit
+
+	handle {
+		reverse_proxy ws:8000 {
+			transport http {
+				read_timeout 300s
+				write_timeout 300s
+			}
+		}
+	}
+
+	# WebSocket upgrade support
+	handle /ws/* {
+		reverse_proxy ws:8000 {
+			transport http {
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	# Health checks
+	handle_path /health /ready /metrics {
+		reverse_proxy ws:8000
+	}
+}
+
+# Grafana
+https://grafana.{$REGIS_DOMAIN} {
+	import rate_limit
+
+	handle {
+		reverse_proxy grafana:3000 {
+			transport http {
+				read_timeout 30s
+				write_timeout 30s
+			}
+		}
+	}
+
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' wss:;"
+		X-Frame-Options "SAMEORIGIN"
+	}
+}
+
+# Prometheus (internal only - no public DNS)
+# Access via SSH tunnel or VPN
+https://prometheus.{$REGIS_DOMAIN} {
+	import rate_limit
+
+	basicauth {
+		{$PROMETHEUS_USER} {$PROMETHEUS_PASSWORD_HASH}
+	}
+
+	handle {
+		reverse_proxy prometheus:9090 {
+			transport http {
+				read_timeout 30s
+				write_timeout 30s
+			}
+		}
+	}
+}
+
+# Static assets / web UI (if applicable)
+https://{$REGIS_DOMAIN} {
+	import rate_limit
+
+	root * /var/www/html
+	try_files {path} /index.html
+	file_server
+
+	# Security headers for web UI
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' wss: https://api.{$REGIS_DOMAIN} https://ws.{$REGIS_DOMAIN}; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+	}
+}
+
+# Internal health endpoint (no auth, no TLS redirect)
+http://localhost:8080/health {
+	respond "OK" 200
+}
+
+# ACME HTTP-01 challenge (for Let's Encrypt)
+http://.well-known/acme-challenge/* {
+	root * /var/www/acme
+	file_server
+}

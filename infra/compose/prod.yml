@@ -1,0 +1,623 @@
+# REGIS P2 Production Stack (doc 23, 26)
+# Single-VPS production deployment with all services
+# Uses dedicated networks for isolation
+
+services:
+  # ============================================================
+  # Edge: TLS termination, security headers, rate limiting
+  # ============================================================
+  caddy:
+    image: caddy:2-alpine
+    container_name: regis-caddy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    environment:
+      - REGIS_DOMAIN=${REGIS_DOMAIN:-regis.local}
+      - ACME_EMAIL=${ACME_EMAIL:-admin@regis.local}
+    networks:
+      - edge
+      - app
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 64M
+    healthcheck:
+      test: ["CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ============================================================
+  # Data layer: PostgreSQL + pgvector, Redis
+  # ============================================================
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: regis-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-regis}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_DB: ${POSTGRES_DB:-regis}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - data
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 8G
+        reservations:
+          cpus: '1'
+          memory: 2G
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-regis} -d ${POSTGRES_DB:-regis}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    secrets:
+      - postgres_password
+
+  redis:
+    image: redis:7-alpine
+    container_name: regis-redis
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD} --maxmemory 2gb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - data
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+        reservations:
+          cpus: '0.25'
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    secrets:
+      - redis_password
+
+  # ============================================================
+  # App layer: API, WebSocket, Workers, Scheduler, Gateway, MCP
+  # ============================================================
+  api:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: production
+    image: regis/api:${REGIS_VERSION:-latest}
+    container_name: regis-api
+    environment:
+      - REGIS_PROFILE=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-regis}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-regis}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - REGIS_JWT_SECRET=${JWT_SECRET}
+      - REGIS_MASTER_KEY=${MASTER_KEY}
+      - REGIS_CORS_ORIGINS=${CORS_ORIGINS:-https://${REGIS_DOMAIN:-regis.local}}
+      - REGIS_API_WORKERS=2
+      - REGIS_LOG_LEVEL=INFO
+      - REGIS_LOG_JSON=true
+    networks:
+      - app
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    secrets:
+      - postgres_password
+      - redis_password
+      - jwt_secret
+      - master_key
+
+  ws:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: production
+    image: regis/ws:${REGIS_VERSION:-latest}
+    container_name: regis-ws
+    command: ["uvicorn", "regis.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--ws", "true"]
+    environment:
+      - REGIS_PROFILE=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-regis}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-regis}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - REGIS_JWT_SECRET=${JWT_SECRET}
+      - REGIS_MASTER_KEY=${MASTER_KEY}
+      - REGIS_LOG_LEVEL=INFO
+      - REGIS_LOG_JSON=true
+    networks:
+      - app
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    secrets:
+      - postgres_password
+      - redis_password
+      - jwt_secret
+      - master_key
+
+  worker:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: production
+    image: regis/worker:${REGIS_VERSION:-latest}
+    container_name: regis-worker
+    command: ["python", "-m", "regis.cli", "worker", "start"]
+    environment:
+      - REGIS_PROFILE=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-regis}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-regis}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - REGIS_JWT_SECRET=${JWT_SECRET}
+      - REGIS_MASTER_KEY=${MASTER_KEY}
+      - REGIS_WORKER_CONCURRENCY=5
+      - REGIS_LOG_LEVEL=INFO
+      - REGIS_LOG_JSON=true
+    networks:
+      - app
+      - data
+      - runtime
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    secrets:
+      - postgres_password
+      - redis_password
+      - jwt_secret
+      - master_key
+
+  scheduler:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: production
+    image: regis/scheduler:${REGIS_VERSION:-latest}
+    container_name: regis-scheduler
+    command: ["python", "-m", "regis.cli", "scheduler", "start"]
+    environment:
+      - REGIS_PROFILE=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-regis}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-regis}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - REGIS_JWT_SECRET=${JWT_SECRET}
+      - REGIS_MASTER_KEY=${MASTER_KEY}
+      - REGIS_LOG_LEVEL=INFO
+      - REGIS_LOG_JSON=true
+    networks:
+      - app
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+    secrets:
+      - postgres_password
+      - redis_password
+      - jwt_secret
+      - master_key
+
+  gateway:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile.gateway
+    image: regis/gateway:${REGIS_VERSION:-latest}
+    container_name: regis-gateway
+    environment:
+      - REGIS_PROFILE=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-regis}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-regis}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - REGIS_JWT_SECRET=${JWT_SECRET}
+      - REGIS_MASTER_KEY=${MASTER_KEY}
+      - REGIS_PROVIDER_SECRETS_DIR=/run/secrets/providers
+      - REGIS_LOG_LEVEL=INFO
+      - REGIS_LOG_JSON=true
+    networks:
+      - app
+      - data
+      - runtime
+      - egress
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+    secrets:
+      - postgres_password
+      - redis_password
+      - jwt_secret
+      - master_key
+
+  mcp:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile.mcp
+    image: regis/mcp:${REGIS_VERSION:-latest}
+    container_name: regis-mcp
+    environment:
+      - REGIS_PROFILE=production
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-regis}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-regis}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - REGIS_JWT_SECRET=${JWT_SECRET}
+      - REGIS_MASTER_KEY=${MASTER_KEY}
+      - REGIS_LOG_LEVEL=INFO
+      - REGIS_LOG_JSON=true
+    networks:
+      - app
+      - data
+      - runtime
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+    secrets:
+      - postgres_password
+      - redis_password
+      - jwt_secret
+      - master_key
+
+  # ============================================================
+  # Observability: Prometheus, Grafana, Node Exporter, cAdvisor
+  # ============================================================
+  prometheus:
+    image: prom/prometheus:v2.54.0
+    container_name: regis-prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus_data:/prometheus
+    networks:
+      - obs
+      - app
+      - data
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+        reservations:
+          cpus: '0.25'
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  grafana:
+    image: grafana/grafana:11.0.0
+    container_name: regis-grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD_FILE=/run/secrets/grafana_password
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+      - GF_SERVER_ROOT_URL=https://grafana.${REGIS_DOMAIN:-regis.local}
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks:
+      - obs
+      - app
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    secrets:
+      - grafana_password
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.0
+    container_name: regis-node-exporter
+    command:
+      - '--path.rootfs=/host'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    volumes:
+      - /:/host:ro,rslave
+    networks:
+      - obs
+    restart: unless-stopped
+    pid: host
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+        reservations:
+          cpus: '0.05'
+          memory: 32M
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.0
+    container_name: regis-cadvisor
+    command:
+      - '--docker_only=true'
+      - '--housekeeping_interval=30s'
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    networks:
+      - obs
+    restart: unless-stopped
+    privileged: true
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.05'
+          memory: 64M
+
+  # ============================================================
+  # Security: Egress proxy for SSRF control
+  # ============================================================
+  egressproxy:
+    image: alpine/socat:latest
+    container_name: regis-egressproxy
+    command: >
+      sh -c "
+        echo 'allowlist:' > /etc/squid/squid.conf &&
+        cat /run/secrets/egress_allowlist >> /etc/squid/squid.conf &&
+        exec squid -N -f /etc/squid/squid.conf
+      "
+    networks:
+      - egress
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+        reservations:
+          cpus: '0.05'
+          memory: 32M
+    secrets:
+      - egress_allowlist
+
+  # ============================================================
+  # Backup: Automated PostgreSQL backup with WAL archiving
+  # ============================================================
+  backup:
+    image: postgres:17-alpine
+    container_name: regis-backup
+    command: >
+      sh -c "
+        apk add --no-cache wal-g awscli &&
+        while true; do
+          wal-g backup-push /var/lib/postgresql/data &&
+          sleep 86400;
+        done
+      "
+    environment:
+      - WALG_S3_PREFIX=s3://${BACKUP_BUCKET:-regis-backups}/${REGIS_DOMAIN:-regis.local}/wal
+      - AWS_ACCESS_KEY_ID_FILE=/run/secrets/backup_aws_access_key
+      - AWS_SECRET_ACCESS_KEY_FILE=/run/secrets/backup_aws_secret_key
+      - PGHOST=postgres
+      - PGPORT=5432
+      - PGUSER=${POSTGRES_USER:-regis}
+      - PGPASSWORD_FILE=/run/secrets/postgres_password
+      - PGDATABASE=${POSTGRES_DB:-regis}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data:ro
+    networks:
+      - data
+    restart: unless-stopped
+    depends_on:
+      - postgres
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    secrets:
+      - postgres_password
+      - backup_aws_access_key
+      - backup_aws_secret_key
+
+  # ============================================================
+  # Tool Runner: Sandboxed skill/analyzer execution
+  # ============================================================
+  toolrunner:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile.toolrunner
+    image: regis/toolrunner:${REGIS_VERSION:-latest}
+    container_name: regis-toolrunner
+    environment:
+      - REGIS_PROFILE=production
+      - REGIS_LOG_LEVEL=INFO
+      - REGIS_LOG_JSON=true
+    networks:
+      - sandbox
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run
+
+volumes:
+  postgres_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  edge:
+    name: regis-edge
+    driver: bridge
+  app:
+    name: regis-app
+    driver: bridge
+    internal: true
+  data:
+    name: regis-data
+    driver: bridge
+    internal: true
+  runtime:
+    name: regis-runtime
+    driver: bridge
+    internal: true
+  sandbox:
+    name: regis-sandbox
+    driver: bridge
+    internal: true
+  egress:
+    name: regis-egress
+    driver: bridge
+    internal: true
+  obs:
+    name: regis-obs
+    driver: bridge
+    internal: true
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password.txt
+  redis_password:
+    file: ./secrets/redis_password.txt
+  jwt_secret:
+    file: ./secrets/jwt_secret.txt
+  master_key:
+    file: ./secrets/master_key.txt
+  grafana_password:
+    file: ./secrets/grafana_password.txt
+  backup_aws_access_key:
+    file: ./secrets/backup_aws_access_key.txt
+  backup_aws_secret_key:
+    file: ./secrets/backup_aws_secret_key.txt
+  egress_allowlist:
+    file: ./secrets/egress_allowlist.txt

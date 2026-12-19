@@ -1,0 +1,59 @@
+# REGIS Tool Runner Dockerfile
+# Sandboxed skill/analyzer execution environment
+
+FROM python:3.12-slim AS builder
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY backend/requirements.txt .
+COPY backend/requirements-toolrunner.txt . 2>/dev/null || true
+RUN pip install --no-cache-dir --user -r requirements.txt \
+    && if [ -f requirements-toolrunner.txt ]; then pip install --no-cache-dir --user -r requirements-toolrunner.txt; fi
+
+# Install common analysis tools
+RUN pip install --no-cache-dir --user \
+    bandit \
+    safety \
+    semgrep \
+    trivy
+
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# Install sandbox tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
+    curl \
+    git \
+    nodejs \
+    npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install additional language runtimes for tool execution
+RUN npm install -g typescript ts-node 2>/dev/null || true
+
+COPY --from=builder /root/.local /root/.local
+
+COPY backend/regis ./regis
+
+RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+USER appuser
+
+ENV PATH=/root/.local/bin:$PATH
+
+# No network access, read-only filesystem (enforced by docker-compose)
+# Capabilities dropped in compose
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD python -c "import sys; sys.exit(0)" || exit 1
+
+# Tool runner listens on internal port for task execution
+EXPOSE 8080
+
+CMD ["python", "-m", "regis.cli", "toolrunner", "start"]

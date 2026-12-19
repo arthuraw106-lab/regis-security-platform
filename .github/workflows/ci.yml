@@ -1,0 +1,323 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "20"
+  REGIS_DB_PASSWORD: "regis_test"
+
+jobs:
+  # Backend jobs
+  lint-and-typecheck:
+    name: Backend Lint & Typecheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[ci]"
+
+      - name: Run Ruff lint
+        run: ruff check .
+
+      - name: Run Ruff format check
+        run: ruff format --check .
+
+      - name: Run MyPy type checking
+        run: mypy .
+
+  import-linter:
+    name: Backend Import Linter
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[ci]"
+
+      - name: Run import-linter
+        run: import-linter
+
+  security:
+    name: Backend Security Scan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[ci]"
+
+      - name: Run Bandit security scan
+        run: |
+          bandit -r regis -f json -o bandit-report.json
+          bandit -r regis
+
+      - name: Upload Bandit report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bandit-report
+          path: backend/bandit-report.json
+
+  dependency-audit:
+    name: Backend Dependency Audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[ci]"
+
+      - name: Run pip-audit
+        run: |
+          pip-audit --desc --format=json --output=audit-report.json
+          pip-audit --desc
+
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audit-report
+          path: backend/audit-report.json
+
+  tests:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: regis
+          POSTGRES_PASSWORD: ${{ env.REGIS_DB_PASSWORD }}
+          POSTGRES_DB: regis
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U regis -d regis"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[test]"
+
+      - name: Wait for services
+        run: |
+          sleep 5
+          pg_isready -h localhost -p 5432 -U regis -d regis
+          redis-cli -h localhost -p 6379 ping
+
+      - name: Run migrations
+        run: alembic upgrade head
+        env:
+          DATABASE_URL: postgresql+asyncpg://regis:${{ env.REGIS_DB_PASSWORD }}@localhost:5432/regis
+          REDIS_URL: redis://localhost:6379/0
+
+      - name: Run tests
+        run: pytest --cov=regis --cov-report=term-missing --cov-report=xml:coverage.xml
+        env:
+          DATABASE_URL: postgresql+asyncpg://regis:${{ env.REGIS_DB_PASSWORD }}@localhost:5432/regis
+          REDIS_URL: redis://localhost:6379/0
+          REGIS_ENV: test
+          REGIS_JWT_SECRET: test-secret-key-for-ci-only
+          REGIS_MASTER_KEY: test-master-key-for-ci-only-32bytes
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: backend/coverage.xml
+
+  doctor:
+    name: Backend Doctor Check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[ci]"
+
+      - name: Run regis doctor
+        run: python -m regis.cli.doctor
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///:memory:
+          REDIS_URL: redis://localhost:6379/0
+          REGIS_JWT_SECRET: test-secret-key-for-ci-only
+          REGIS_MASTER_KEY: test-master-key-for-ci-only-32bytes
+
+  # Frontend jobs
+  frontend-lint-and-test:
+    name: Frontend Lint, Typecheck & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run linting
+        run: npm run lint
+
+      - name: Run type checking
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Run E2E tests
+        run: npm run e2e
+        env:
+          CI: true
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: frontend/test-results/
+          retention-days: 7
+
+  build:
+    name: Build Backend Package
+    runs-on: ubuntu-latest
+    needs: [lint-and-typecheck, import-linter, security, dependency-audit, tests, doctor, frontend-lint-and-test]
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install build dependencies
+        run: pip install hatchling build
+
+      - name: Build package
+        run: python -m build --wheel --sdist
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: backend/dist/
+
+  summary:
+    name: CI Summary
+    runs-on: ubuntu-latest
+    needs: [lint-and-typecheck, import-linter, security, dependency-audit, tests, doctor, frontend-lint-and-test, build]
+    if: always()
+    steps:
+      - name: Check job statuses
+        run: |
+          echo "lint-and-typecheck: ${{ needs.lint-and-typecheck.result }}"
+          echo "import-linter: ${{ needs.import-linter.result }}"
+          echo "security: ${{ needs.security.result }}"
+          echo "dependency-audit: ${{ needs.dependency-audit.result }}"
+          echo "tests: ${{ needs.tests.result }}"
+          echo "doctor: ${{ needs.doctor.result }}"
+          echo "frontend-lint-and-test: ${{ needs.frontend-lint-and-test.result }}"
+          echo "build: ${{ needs.build.result }}"
+          if [ "${{ needs.lint-and-typecheck.result }}" != "success" ] || [ "${{ needs.import-linter.result }}" != "success" ] || [ "${{ needs.security.result }}" != "success" ] || [ "${{ needs.dependency-audit.result }}" != "success" ] || [ "${{ needs.tests.result }}" != "success" ] || [ "${{ needs.doctor.result }}" != "success" ] || [ "${{ needs.frontend-lint-and-test.result }}" != "success" ] || [ "${{ needs.build.result }}" != "success" ]; then
+            echo "::error::One or more CI jobs failed"
+            exit 1
+          fi
+          echo "All CI jobs passed!"

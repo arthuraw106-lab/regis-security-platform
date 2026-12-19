@@ -1,0 +1,151 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Dark theme (default) - Cyberpunk terminal-ops */
+  --background: 222 47% 4%;
+  --foreground: 210 40% 98%;
+  --card: 222 47% 6%;
+  --card-foreground: 210 40% 98%;
+  --popover: 222 47% 6%;
+  --popover-foreground: 210 40% 98%;
+  --primary: 189 100% 42%;
+  --primary-foreground: 222 47% 4%;
+  --secondary: 222 47% 12%;
+  --secondary-foreground: 210 40% 98%;
+  --muted: 222 47% 10%;
+  --muted-foreground: 215 20% 65%;
+  --accent: 300 100% 50%;
+  --accent-foreground: 222 47% 4%;
+  --destructive: 0 84% 60%;
+  --destructive-foreground: 210 40% 98%;
+  --border: 222 47% 15%;
+  --input: 222 47% 12%;
+  --ring: 189 100% 42%;
+  --radius: 0.5rem;
+
+  /* Semantic */
+  --ok: 142 76% 36%;
+  --warn: 45 93% 47%;
+  --danger: 0 84% 60%;
+  --info: 199 89% 48%;
+
+  /* Accents */
+  --accent-primary: 189 100% 42%;
+  --accent-secondary: 300 100% 50%;
+
+  /* Execution states */
+  --state-queued: 215 20% 65%;
+  --state-running: 189 100% 42%;
+  --state-waiting: 45 93% 47%;
+  --state-succeeded: 142 76% 36%;
+  --state-failed: 0 84% 60%;
+  --state-cancelled: 215 20% 45%;
+
+  /* Fonts */
+  --font-sans: 'JetBrains Mono', 'Fira Code', 'Monaspace Neon', monospace;
+  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+  --font-fa: 'Vazirmatn', 'Noto Nastaliq Urdu', 'Noto Sans Arabic', system-ui, sans-serif;
+}
+
+.light {
+  /* High-readability light theme */
+  --background: 0 0% 100%;
+  --foreground: 222 47% 4%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 47% 4%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222 47% 4%;
+  --primary: 189 100% 32%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 210 40% 96%;
+  --secondary-foreground: 222 47% 4%;
+  --muted: 210 40% 96%;
+  --muted-foreground: 215 20% 45%;
+  --accent: 300 100% 40%;
+  --accent-foreground: 0 0% 100%;
+  --destructive: 0 84% 50%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 210 40% 88%;
+  --input: 210 40% 88%;
+  --ring: 189 100% 32%;
+
+  --ok: 142 76% 30%;
+  --warn: 38 92% 40%;
+  --danger: 0 84% 50%;
+  --info: 199 89% 40%;
+  --accent-primary: 189 100% 32%;
+  --accent-secondary: 300 100% 40%;
+
+  --state-queued: 215 20% 45%;
+  --state-running: 189 100% 32%;
+  --state-waiting: 38 92% 40%;
+  --state-succeeded: 142 76% 30%;
+  --state-failed: 0 84% 50%;
+  --state-cancelled: 215 20% 35%;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+  .ltr {
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+  .rtl {
+    direction: rtl;
+    unicode-bidi: isolate;
+  }
+  .dir-auto {
+    direction: auto;
+    unicode-bidi: isolate;
+  }
+}
+
+@layer components {
+  .scanline-overlay::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0, 0, 0, 0.03) 2px,
+      rgba(0, 0, 0, 0.03) 4px
+    );
+    pointer-events: none;
+    z-index: 9999;
+  }
+  .reduce-motion .scanline-overlay::before {
+    display: none;
+  }
+}

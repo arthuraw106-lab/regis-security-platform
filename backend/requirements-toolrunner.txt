@@ -1,0 +1,3 @@
+# Additional dependencies for Tool Runner
+docker>=7.0.0
+python-on-whales>=0.71.0

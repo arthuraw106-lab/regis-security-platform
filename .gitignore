@@ -1,0 +1,75 @@
+# Dependencies
+node_modules/
+backend/.venv/
+backend/venv/
+backend/env/
+
+# Build outputs
+frontend/.next/
+frontend/out/
+frontend/build/
+backend/dist/
+backend/build/
+*.egg-info/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+
+# Environment files
+.env
+.env.local
+.env.*.local
+backend/.env
+backend/.env.local
+infra/compose/.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Test coverage
+coverage/
+.coverage
+htmlcov/
+.pytest_cache/
+.tox/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+backend/regis.db
+
+# Misc
+*.tmp
+*.temp
+.cache/
+frontend/tsconfig.tsbuildinfo
+frontend/test-results/
+frontend/playwright-report/
+
+# Generated
+backend/openapi.json
+frontend/openapi.json
+frontend/openapi.json.new
+backend/=7.0
+
+# Pycache in alembic
+backend/alembic/versions/__pycache__/
